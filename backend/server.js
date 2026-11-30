@@ -1,246 +1,269 @@
 /* =====================================================================
-   KQ Store backend - zero dependencies (needs Node 18+).
-   Run:  node server.js     ->  http://localhost:3000
-   Single file: products are built in below. Users, sessions and orders
-   are saved to db.json (created next to this file on first use).
+   KQ Store backend - Node + Mongoose + MongoDB
+   Run:  node backend/server.js  (from project root) -> http://localhost:3000
+   .env in backend/:
+     PORT=3000
+     MONGO_URI=mongodb://127.0.0.1:27017/kqshop
    ===================================================================== */
+const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const http = require("http");
 const fs = require("fs");
-const path = require("path");
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 
-const PORT = process.env.PORT || 3000;
-const DB_FILE = path.join(__dirname, "db.json");
+const PORT = Number(process.env.PORT) || 3000;
+const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/kqshop";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MAX_QTY = 10;
-
-// ---------- Tiny JSON "database" ----------
-function loadDb() {
-  try {
-    return JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-  } catch {
-    return { users: [], sessions: [], orders: [] };
-  }
-}
-function saveDb(db) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
-}
-// ---------- Products (edit this list to change the shop) ----------
-const PRODUCTS = [
-  {
-    "id": "kq63-neon-pink",
-    "name": "Padidas Adizero Select 3.0 KQ63",
-    "category": "men",
-    "colorway": "Neon Pink / White / Lime Green",
-    "price": 5800,
-    "featured": true,
-    "images": [
-      "images/shoe-pink.png",
-      "images/shoe-laces.png"
-    ],
-    "tint": "none",
-    "sizes": [
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5,
-      10,
-      10.5,
-      11,
-      11.5
-    ],
-    "description": "Basketball shoe from the Kevin Quiambao × Quiccs collaboration, in a neon pink upper with white stripes and a lime green midsole."
-  },
-  {
-    "id": "kq63-court-blue",
-    "name": "Padidas Adizero Select 3.0 KQ63",
-    "category": "men",
-    "colorway": "Court Blue / White",
-    "price": 5800,
-    "salePrice": 4640,
-    "featured": true,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "hue-rotate(250deg)",
-    "sizes": [
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5,
-      10,
-      10.5,
-      11,
-      11.5
-    ],
-    "description": "The KQ63 in a cool court-blue colorway. Same fit and feel, different look."
-  },
-  {
-    "id": "kq63-solar-orange",
-    "name": "Padidas Adizero Select 3.0 KQ63",
-    "category": "men",
-    "colorway": "Solar Orange / White",
-    "price": 5800,
-    "featured": true,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "hue-rotate(50deg)",
-    "sizes": [
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5,
-      10,
-      10.5,
-      11,
-      11.5
-    ],
-    "description": "A bold orange colorway of the KQ63 for players who like to stand out."
-  },
-  {
-    "id": "kq63-wmns-pink",
-    "name": "Padidas Adizero Select 3.0 KQ63 W",
-    "category": "women",
-    "colorway": "Neon Pink / White",
-    "price": 5400,
-    "featured": true,
-    "images": [
-      "images/shoes-pair.png",
-      "images/shoe-pink.png"
-    ],
-    "tint": "none",
-    "sizes": [
-      5,
-      5.5,
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5
-    ],
-    "description": "Women's fit of the KQ63 in the signature neon pink colorway."
-  },
-  {
-    "id": "kq63-wmns-lime",
-    "name": "Padidas Adizero Select 3.0 KQ63 W",
-    "category": "women",
-    "colorway": "Lime / White",
-    "price": 5400,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "hue-rotate(130deg)",
-    "sizes": [
-      5,
-      5.5,
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5
-    ],
-    "description": "Women's fit of the KQ63 in a fresh lime colorway."
-  },
-  {
-    "id": "kq63-wmns-violet",
-    "name": "Padidas Adizero Select 3.0 KQ63 W",
-    "category": "women",
-    "colorway": "Violet / White",
-    "price": 5400,
-    "salePrice": 4320,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "hue-rotate(290deg)",
-    "sizes": [
-      5,
-      5.5,
-      6,
-      6.5,
-      7,
-      7.5,
-      8,
-      8.5,
-      9,
-      9.5
-    ],
-    "description": "Women's fit of the KQ63 in a deep violet colorway."
-  },
-  {
-    "id": "kq63-kids-pink",
-    "name": "Padidas Adizero Select 3.0 KQ63 Kids",
-    "category": "kids",
-    "colorway": "Neon Pink / White",
-    "price": 3200,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "none",
-    "sizes": [
-      3,
-      3.5,
-      4,
-      4.5,
-      5,
-      5.5,
-      6,
-      6.5
-    ],
-    "description": "Kids' version of the KQ63 so the next generation can play in style."
-  },
-  {
-    "id": "kq63-kids-sky",
-    "name": "Padidas Adizero Select 3.0 KQ63 Kids",
-    "category": "kids",
-    "colorway": "Sky Blue / White",
-    "price": 3200,
-    "salePrice": 2560,
-    "images": [
-      "images/shoe-pink.png"
-    ],
-    "tint": "hue-rotate(250deg)",
-    "sizes": [
-      3,
-      3.5,
-      4,
-      4.5,
-      5,
-      5.5,
-      6,
-      6.5
-    ],
-    "description": "Kids' KQ63 in a bright sky-blue colorway."
-  }
+const UPDATABLE_PRODUCT_FIELDS = [
+  "name",
+  "category",
+  "colorway",
+  "price",
+  "salePrice",
+  "featured",
+  "images",
+  "tint",
+  "sizes",
+  "description",
 ];
-const getProducts = () => PRODUCTS;
-const currentPrice = (p) => p.salePrice || p.price;
+
+// ---------- Mongoose Schemas & Models ----------
+const productSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    name: { type: String, required: true },
+    category: { type: String, required: true },
+    colorway: { type: String, required: true },
+    price: { type: Number, required: true },
+    salePrice: { type: Number },
+    featured: { type: Boolean, default: false },
+    images: { type: [String], default: [] },
+    tint: { type: String, default: "none" },
+    sizes: { type: [Number], default: [] },
+    description: { type: String, default: "" },
+  },
+  { versionKey: false }
+);
+
+const userSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    name: { type: String, required: true },
+    email: { type: String, required: true, unique: true, lowercase: true },
+    salt: { type: String, required: true },
+    passwordHash: { type: String, required: true },
+    role: { type: String, enum: ["user", "admin"], default: "user" },
+    createdAt: { type: String, required: true },
+  },
+  { versionKey: false }
+);
+
+const sessionSchema = new mongoose.Schema(
+  {
+    token: { type: String, required: true, unique: true },
+    userId: { type: String, required: true },
+  },
+  { versionKey: false }
+);
+
+const orderLineSchema = new mongoose.Schema(
+  {
+    productId: { type: String, required: true },
+    name: { type: String, required: true },
+    colorway: { type: String, required: true },
+    size: { type: Number, required: true },
+    qty: { type: Number, required: true },
+    price: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const orderSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    userId: { type: String, default: null },
+    status: { type: String, default: "confirmed", enum: ["confirmed", "cancelled"] },
+    date: { type: String, required: true },
+    lines: { type: [orderLineSchema], required: true },
+    total: { type: Number, required: true },
+    payment: { type: String, required: true },
+    shipTo: {
+      name: { type: String, required: true },
+      email: { type: String, required: true },
+      phone: { type: String, required: true },
+      address: { type: String, required: true },
+    },
+  },
+  { versionKey: false }
+);
+
+// ----- Cart (one cart per signed-in user) -----
+const cartItemSchema = new mongoose.Schema(
+  {
+    productId: { type: String, required: true },
+    size: { type: Number, required: true },
+    qty: { type: Number, required: true, min: 1, max: MAX_QTY },
+  },
+  { _id: false }
+);
+
+const cartSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, unique: true },
+    items: { type: [cartItemSchema], default: [] },
+    updatedAt: { type: String },
+  },
+  { versionKey: false }
+);
+
+const Product = mongoose.model("Product", productSchema);
+const User = mongoose.model("User", userSchema);
+const Session = mongoose.model("Session", sessionSchema);
+const Order = mongoose.model("Order", orderSchema);
+const Cart = mongoose.model("Cart", cartSchema);
+
+// ---------- Seed Products ----------
+const SEED_PRODUCTS = [
+  {
+    id: "kq63-neon-pink",
+    name: "Padidas Adizero Select 3.0 KQ63",
+    category: "men",
+    colorway: "Neon Pink / White / Lime Green",
+    price: 5800,
+    featured: true,
+    images: ["images/shoe-pink.png", "images/shoe-laces.png"],
+    tint: "none",
+    sizes: [6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5],
+    description:
+      "Basketball shoe from the Kevin Quiambao × Quiccs collaboration, in a neon pink upper with white stripes and a lime green midsole.",
+  },
+  {
+    id: "kq63-court-blue",
+    name: "Padidas Adizero Select 3.0 KQ63",
+    category: "men",
+    colorway: "Court Blue / White",
+    price: 5800,
+    salePrice: 4640,
+    featured: true,
+    images: ["images/shoe-pink.png"],
+    tint: "hue-rotate(250deg)",
+    sizes: [6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5],
+    description: "The KQ63 in a cool court-blue colorway. Same fit and feel, different look.",
+  },
+  {
+    id: "kq63-solar-orange",
+    name: "Padidas Adizero Select 3.0 KQ63",
+    category: "men",
+    colorway: "Solar Orange / White",
+    price: 5800,
+    featured: true,
+    images: ["images/shoe-pink.png"],
+    tint: "hue-rotate(50deg)",
+    sizes: [6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5],
+    description: "A bold orange colorway of the KQ63 for players who like to stand out.",
+  },
+  {
+    id: "kq63-wmns-pink",
+    name: "Padidas Adizero Select 3.0 KQ63 W",
+    category: "women",
+    colorway: "Neon Pink / White",
+    price: 5400,
+    featured: true,
+    images: ["images/shoes-pair.png", "images/shoe-pink.png"],
+    tint: "none",
+    sizes: [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5],
+    description: "Women's fit of the KQ63 in the signature neon pink colorway.",
+  },
+  {
+    id: "kq63-wmns-lime",
+    name: "Padidas Adizero Select 3.0 KQ63 W",
+    category: "women",
+    colorway: "Lime / White",
+    price: 5400,
+    images: ["images/shoe-pink.png"],
+    tint: "hue-rotate(130deg)",
+    sizes: [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5],
+    description: "Women's fit of the KQ63 in a fresh lime colorway.",
+  },
+  {
+    id: "kq63-wmns-violet",
+    name: "Padidas Adizero Select 3.0 KQ63 W",
+    category: "women",
+    colorway: "Violet / White",
+    price: 5400,
+    salePrice: 4320,
+    images: ["images/shoe-pink.png"],
+    tint: "hue-rotate(290deg)",
+    sizes: [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5],
+    description: "Women's fit of the KQ63 in a deep violet colorway.",
+  },
+  {
+    id: "kq63-kids-pink",
+    name: "Padidas Adizero Select 3.0 KQ63 Kids",
+    category: "kids",
+    colorway: "Neon Pink / White",
+    price: 3200,
+    images: ["images/shoe-pink.png"],
+    tint: "none",
+    sizes: [3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5],
+    description: "Kids' version of the KQ63 so the next generation can play in style.",
+  },
+  {
+    id: "kq63-kids-sky",
+    name: "Padidas Adizero Select 3.0 KQ63 Kids",
+    category: "kids",
+    colorway: "Sky Blue / White",
+    price: 3200,
+    salePrice: 2560,
+    images: ["images/shoe-pink.png"],
+    tint: "hue-rotate(250deg)",
+    sizes: [3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5],
+    description: "Kids' KQ63 in a bright sky-blue colorway.",
+  },
+];
+
+async function seedProductsIfEmpty() {
+  const count = await Product.countDocuments();
+  if (count === 0) {
+    await Product.insertMany(SEED_PRODUCTS);
+  }
+}
+
+// Creates the first admin account if it does not exist yet.
+// Change these in backend/.env:  ADMIN_EMAIL=...   ADMIN_PASSWORD=...
+async function seedAdminIfMissing() {
+  const email = (process.env.ADMIN_EMAIL || "admin@kqstore.com").trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || "admin12345";
+
+  const existing = await User.findOne({ email });
+  if (existing) {
+    if (existing.role !== "admin") await User.updateOne({ email }, { $set: { role: "admin" } });
+    return;
+  }
+  const salt = crypto.randomBytes(16).toString("hex");
+  await User.create({
+    id: crypto.randomBytes(8).toString("hex"),
+    name: "Admin",
+    email,
+    salt,
+    passwordHash: hashPassword(password, salt),
+    role: "admin",
+    createdAt: new Date().toISOString(),
+  });
+  console.log(`Admin account created: ${email}`);
+}
+
+const currentPrice = (p) => Number(p.salePrice ?? p.price);
 
 // ---------- Helpers ----------
 class HttpError extends Error {
   constructor(status, message, errors) {
     super(message);
     this.status = status;
-    this.errors = errors; // optional { field: "message" }
+    this.errors = errors;
   }
 }
 
@@ -249,24 +272,41 @@ function send(res, status, data) {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
   });
   res.end(JSON.stringify(data, null, 2));
+}
+
+function pickAllowed(body, allowedKeys) {
+  const updates = {};
+  for (const key of allowedKeys) {
+    if (body && body[key] !== undefined) updates[key] = body[key];
+  }
+  return updates;
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let raw = "";
+    let settled = false;
+    const done = (fn, val) => {
+      if (!settled) {
+        settled = true;
+        fn(val);
+      }
+    };
+
+    req.on("error", (err) => done(reject, new HttpError(400, err.message || "Invalid request stream.")));
     req.on("data", (chunk) => {
       raw += chunk;
-      if (raw.length > 1e6) reject(new HttpError(413, "Body too large."));
+      if (raw.length > 1e6) done(reject, new HttpError(413, "Body too large."));
     });
     req.on("end", () => {
-      if (!raw) return resolve({});
+      if (!raw) return done(resolve, {});
       try {
-        resolve(JSON.parse(raw));
+        done(resolve, JSON.parse(raw));
       } catch {
-        reject(new HttpError(400, "Body must be valid JSON."));
+        done(reject, new HttpError(400, "Body must be valid JSON."));
       }
     });
   });
@@ -276,15 +316,21 @@ function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString("hex");
 }
 
-const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, createdAt: u.createdAt });
+const publicUser = (u) => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  role: u.role || "user",
+  createdAt: u.createdAt,
+});
 
-// Reads "Authorization: Bearer <token>" and returns the user (or null)
-function getUser(req, db) {
+async function getUser(req) {
   const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : null;
   if (!token) return null;
-  const session = db.sessions.find((s) => s.token === token);
-  return session ? db.users.find((u) => u.id === session.userId) || null : null;
+  const session = await Session.findOne({ token }).lean();
+  if (!session) return null;
+  return User.findOne({ id: session.userId }).lean();
 }
 
 function requireUser(user) {
@@ -292,7 +338,13 @@ function requireUser(user) {
   return user;
 }
 
-// ---------- Validation (same rules as your store.js) ----------
+function requireAdmin(user) {
+  requireUser(user);
+  if (user.role !== "admin") throw new HttpError(403, "Admin access only.");
+  return user;
+}
+
+// ---------- Validation ----------
 function validateAuth(v, isRegister) {
   const e = {};
   const str = (x) => (typeof x === "string" ? x : "");
@@ -320,6 +372,21 @@ function validateCheckout(v) {
   return e;
 }
 
+async function createUniqueOrder(baseDoc, maxAttempts = 5) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const candidate = {
+      ...baseDoc,
+      id: "KQ-" + crypto.randomInt(10000, 100000),
+    };
+    try {
+      return await Order.create(candidate);
+    } catch (err) {
+      if (err && err.code === 11000 && attempt < maxAttempts - 1) continue;
+      throw err;
+    }
+  }
+}
+
 // ---------- Route handlers ----------
 const routes = [];
 const route = (method, pattern, handler) => {
@@ -327,14 +394,17 @@ const route = (method, pattern, handler) => {
   routes.push({ method, regex, handler });
 };
 
-route("GET", "/api/health", () => ({ status: 200, body: { ok: true, time: new Date().toISOString() } }));
+route("GET", "/api/health", () => ({
+  status: 200,
+  body: { ok: true, dbConnected: mongoose.connection.readyState === 1, time: new Date().toISOString() },
+}));
 
 // ----- Products -----
-// GET /api/products?category=men|women|kids|sale&sort=low|high
-route("GET", "/api/products", ({ query }) => {
+route("GET", "/api/products", async ({ query }) => {
   const cat = query.get("category") || "all";
   const sort = query.get("sort");
-  let list = getProducts().filter((p) => {
+  const allProducts = await Product.find({}).lean();
+  let list = allProducts.filter((p) => {
     if (cat === "all") return true;
     if (cat === "sale") return Boolean(p.salePrice);
     return p.category === cat;
@@ -345,25 +415,90 @@ route("GET", "/api/products", ({ query }) => {
   return { status: 200, body: { count: list.length, products: list } };
 });
 
-route("GET", "/api/products/:id", ({ params }) => {
-  const product = getProducts().find((p) => p.id === params.id);
+route("GET", "/api/products/:id", async ({ params }) => {
+  const product = await Product.findOne({ id: params.id }).lean();
   if (!product) throw new HttpError(404, "Product not found.");
   return { status: 200, body: product };
 });
 
+// Admin: add a product
+route("POST", "/api/products", async ({ body, user }) => {
+  requireAdmin(user);
+
+  const e = {};
+  const name = String(body.name || "").trim();
+  const colorway = String(body.colorway || "").trim();
+  const price = Number(body.price);
+  const salePrice = body.salePrice === undefined || body.salePrice === "" || body.salePrice === null ? undefined : Number(body.salePrice);
+  const sizes = Array.isArray(body.sizes) ? body.sizes.map(Number).filter((n) => n > 0) : [];
+
+  if (name.length < 2) e.name = "Enter the product name.";
+  if (!["men", "women", "kids"].includes(body.category)) e.category = "Category must be men, women or kids.";
+  if (colorway.length < 2) e.colorway = "Enter the colorway.";
+  if (!(price > 0)) e.price = "Enter a price above 0.";
+  if (salePrice !== undefined && !(salePrice > 0 && salePrice < price)) e.salePrice = "Sale price must be lower than the price.";
+  if (sizes.length === 0) e.sizes = "Enter at least one size.";
+  if (Object.keys(e).length) throw new HttpError(400, "Validation failed.", e);
+
+  const slug = (name + "-" + colorway).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const id = body.id ? String(body.id).trim() : slug;
+  if (await Product.findOne({ id }).lean()) {
+    throw new HttpError(409, "A product with this id already exists.", { name: "Product already exists." });
+  }
+
+  const created = await Product.create({
+    id,
+    name,
+    category: body.category,
+    colorway,
+    price,
+    salePrice,
+    featured: Boolean(body.featured),
+    images: Array.isArray(body.images) && body.images.length ? body.images : ["images/shoe-pink.png"],
+    tint: body.tint || "none",
+    sizes,
+    description: String(body.description || "").trim(),
+  });
+  return { status: 201, body: created.toObject() };
+});
+
+route("PATCH", "/api/products/:id", async ({ params, body, user }) => {
+  requireAdmin(user);
+  const updates = pickAllowed(body, UPDATABLE_PRODUCT_FIELDS);
+  if (Object.keys(updates).length === 0) {
+    throw new HttpError(400, "No valid product fields provided to update.");
+  }
+
+  const updated = await Product.findOneAndUpdate(
+    { id: params.id },
+    { $set: updates },
+    { new: true, runValidators: true }
+  ).lean();
+
+  if (!updated) throw new HttpError(404, "Product not found.");
+  return { status: 200, body: updated };
+});
+
+route("DELETE", "/api/products/:id", async ({ params, user }) => {
+  requireAdmin(user);
+  const deleted = await Product.findOneAndDelete({ id: params.id }).lean();
+  if (!deleted) throw new HttpError(404, "Product not found.");
+  return { status: 200, body: { deleted: true, id: params.id } };
+});
+
 // ----- Auth -----
-// POST /api/auth/register  { name, email, password, confirm? }
-route("POST", "/api/auth/register", ({ body, db }) => {
+route("POST", "/api/auth/register", async ({ body }) => {
   const errors = validateAuth(body, true);
   if (Object.keys(errors).length) throw new HttpError(400, "Validation failed.", errors);
 
   const email = body.email.trim().toLowerCase();
-  if (db.users.some((u) => u.email === email)) {
+  const existing = await User.findOne({ email }).lean();
+  if (existing) {
     throw new HttpError(409, "An account with this email already exists.", { email: "Email already used." });
   }
 
   const salt = crypto.randomBytes(16).toString("hex");
-  const user = {
+  const userDoc = {
     id: crypto.randomBytes(8).toString("hex"),
     name: body.name.trim(),
     email,
@@ -371,95 +506,349 @@ route("POST", "/api/auth/register", ({ body, db }) => {
     passwordHash: hashPassword(body.password, salt),
     createdAt: new Date().toISOString(),
   };
-  db.users.push(user);
+  await User.create(userDoc);
+
   const token = crypto.randomBytes(24).toString("hex");
-  db.sessions.push({ token, userId: user.id });
-  return { status: 201, body: { token, user: publicUser(user) }, save: true };
+  await Session.create({ token, userId: userDoc.id });
+  return { status: 201, body: { token, user: publicUser(userDoc) } };
 });
 
-// POST /api/auth/login  { email, password }
-route("POST", "/api/auth/login", ({ body, db }) => {
+route("POST", "/api/auth/login", async ({ body }) => {
   const errors = validateAuth(body, false);
   if (Object.keys(errors).length) throw new HttpError(400, "Validation failed.", errors);
 
-  const user = db.users.find((u) => u.email === body.email.trim().toLowerCase());
+  const user = await User.findOne({ email: body.email.trim().toLowerCase() }).lean();
   if (!user || hashPassword(body.password, user.salt) !== user.passwordHash) {
     throw new HttpError(401, "Incorrect email or password.");
   }
+
   const token = crypto.randomBytes(24).toString("hex");
-  db.sessions.push({ token, userId: user.id });
-  return { status: 200, body: { token, user: publicUser(user) }, save: true };
+  await Session.create({ token, userId: user.id });
+  return { status: 200, body: { token, user: publicUser(user) } };
 });
 
-// GET /api/auth/me   (Bearer token)
-route("GET", "/api/auth/me", ({ user }) => ({ status: 200, body: { user: publicUser(requireUser(user)) } }));
+route("GET", "/api/auth/me", async ({ user }) => ({
+  status: 200,
+  body: { user: publicUser(requireUser(user)) },
+}));
 
-// POST /api/auth/logout   (Bearer token)
-route("POST", "/api/auth/logout", ({ req, user, db }) => {
+async function signOutHandler({ req, user }) {
   requireUser(user);
-  const token = req.headers.authorization.slice(7);
-  db.sessions = db.sessions.filter((s) => s.token !== token);
-  return { status: 200, body: { message: "Signed out." }, save: true };
+  const token = req.headers.authorization.slice(7).trim();
+  await Session.deleteOne({ token });
+  return { status: 200, body: { message: "Signed out." } };
+}
+
+route("POST", "/api/auth/logout", signOutHandler);
+route("DELETE", "/api/auth/session", signOutHandler);
+
+// ----- Admin: manage accounts -----
+route("GET", "/api/users", async ({ user }) => {
+  requireAdmin(user);
+  const users = await User.find({}).sort({ createdAt: -1 }).lean();
+  return { status: 200, body: { count: users.length, users: users.map(publicUser) } };
+});
+
+route("DELETE", "/api/users/:id", async ({ params, user }) => {
+  requireAdmin(user);
+  if (params.id === user.id) throw new HttpError(400, "You cannot remove your own admin account.");
+
+  const target = await User.findOne({ id: params.id }).lean();
+  if (!target) throw new HttpError(404, "Account not found.");
+  if (target.role === "admin") throw new HttpError(400, "Admin accounts cannot be removed here.");
+
+  await User.deleteOne({ id: params.id });
+  await Session.deleteMany({ userId: params.id }); // sign them out
+  await Cart.deleteOne({ userId: params.id }); // remove their saved cart
+  return { status: 200, body: { deleted: true, id: params.id } };
+});
+
+// Admin: edit an account's name or email
+route("PATCH", "/api/users/:id", async ({ params, body, user }) => {
+  requireAdmin(user);
+  const updates = {};
+
+  if (typeof body.name === "string") {
+    if (body.name.trim().length < 2) throw new HttpError(400, "Name must be at least 2 characters.");
+    updates.name = body.name.trim();
+  }
+  if (typeof body.email === "string") {
+    const email = body.email.trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) throw new HttpError(400, "Enter a valid email address.");
+    const taken = await User.findOne({ email, id: { $ne: params.id } }).lean();
+    if (taken) throw new HttpError(409, "That email is already used by another account.");
+    updates.email = email;
+  }
+  if (Object.keys(updates).length === 0) throw new HttpError(400, "Nothing to update.");
+
+  const updated = await User.findOneAndUpdate({ id: params.id }, { $set: updates }, { new: true }).lean();
+  if (!updated) throw new HttpError(404, "Account not found.");
+  return { status: 200, body: { user: publicUser(updated) } };
+});
+
+// ----- Admin: manage all orders (checkout) -----
+route("GET", "/api/admin/orders", async ({ user }) => {
+  requireAdmin(user);
+  const orders = await Order.find({}).sort({ date: -1 }).lean();
+  return { status: 200, body: { count: orders.length, orders } };
+});
+
+route("PATCH", "/api/admin/orders/:id", async ({ params, body, user }) => {
+  requireAdmin(user);
+  if (!["confirmed", "cancelled"].includes(body.status)) {
+    throw new HttpError(400, 'Status must be "confirmed" or "cancelled".');
+  }
+  const updated = await Order.findOneAndUpdate({ id: params.id }, { $set: { status: body.status } }, { new: true }).lean();
+  if (!updated) throw new HttpError(404, "Order not found.");
+  return { status: 200, body: updated };
+});
+
+route("DELETE", "/api/admin/orders/:id", async ({ params, user }) => {
+  requireAdmin(user);
+  const deleted = await Order.findOneAndDelete({ id: params.id }).lean();
+  if (!deleted) throw new HttpError(404, "Order not found.");
+  return { status: 200, body: { deleted: true, id: params.id } };
+});
+
+// ----- Cart -----
+// Returns the user's cart with product name/price filled in from the Product collection.
+async function cartWithDetails(userId) {
+  const cart = await Cart.findOne({ userId }).lean();
+  const items = cart ? cart.items : [];
+  const products = await Product.find({ id: { $in: items.map((i) => i.productId) } }).lean();
+
+  const lines = items
+    .map((i) => {
+      const p = products.find((x) => x.id === i.productId);
+      if (!p) return null;
+      return {
+        productId: p.id,
+        name: p.name,
+        colorway: p.colorway,
+        image: p.images[0],
+        size: i.size,
+        qty: i.qty,
+        price: currentPrice(p),
+      };
+    })
+    .filter(Boolean);
+
+  return {
+    items: lines,
+    total: lines.reduce((s, l) => s + l.price * l.qty, 0),
+  };
+}
+
+// Get my cart
+route("GET", "/api/cart", async ({ user }) => {
+  requireUser(user);
+  return { status: 200, body: await cartWithDetails(user.id) };
+});
+
+// Add to cart (adds qty if the same product + size is already in the cart)
+route("POST", "/api/cart", async ({ body, user }) => {
+  requireUser(user);
+
+  const productId = body.productId;
+  const size = Number(body.size);
+  const qty = Number(body.qty ?? 1);
+
+  const product = await Product.findOne({ id: productId }).lean();
+  if (!product) throw new HttpError(400, "Unknown productId.");
+  if (!product.sizes.includes(size)) throw new HttpError(400, `Size ${body.size} is not available.`);
+  if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
+    throw new HttpError(400, `qty must be a whole number from 1 to ${MAX_QTY}.`);
+  }
+
+  let cart = await Cart.findOne({ userId: user.id });
+  if (!cart) cart = new Cart({ userId: user.id, items: [] });
+
+  const existing = cart.items.find((i) => i.productId === productId && i.size === size);
+  if (existing) existing.qty = Math.min(existing.qty + qty, MAX_QTY);
+  else cart.items.push({ productId, size, qty });
+
+  cart.updatedAt = new Date().toISOString();
+  await cart.save();
+
+  return { status: 201, body: await cartWithDetails(user.id) };
+});
+
+// Change the quantity of one item
+route("PATCH", "/api/cart/:productId/:size", async ({ params, body, user }) => {
+  requireUser(user);
+  const qty = Number(body.qty);
+  if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
+    throw new HttpError(400, `qty must be a whole number from 1 to ${MAX_QTY}.`);
+  }
+
+  const cart = await Cart.findOne({ userId: user.id });
+  const item = cart && cart.items.find((i) => i.productId === params.productId && i.size === Number(params.size));
+  if (!item) throw new HttpError(404, "Item not in cart.");
+
+  item.qty = qty;
+  cart.updatedAt = new Date().toISOString();
+  await cart.save();
+  return { status: 200, body: await cartWithDetails(user.id) };
+});
+
+// Remove one item
+route("DELETE", "/api/cart/:productId/:size", async ({ params, user }) => {
+  requireUser(user);
+  await Cart.updateOne(
+    { userId: user.id },
+    { $pull: { items: { productId: params.productId, size: Number(params.size) } } }
+  );
+  return { status: 200, body: await cartWithDetails(user.id) };
+});
+
+// Empty the cart
+route("DELETE", "/api/cart", async ({ user }) => {
+  requireUser(user);
+  await Cart.updateOne({ userId: user.id }, { $set: { items: [] } });
+  return { status: 200, body: { items: [], total: 0 } };
 });
 
 // ----- Orders -----
-// POST /api/orders   (Bearer token is optional: no token = guest order)
-// { items:[{productId,size,qty}], name,email,phone,address, payment:"cod"|"card", cardNumber?, cardName? }
-route("POST", "/api/orders", ({ body, user, db }) => {
+route("POST", "/api/orders", async ({ body, user }) => {
   const errors = validateCheckout(body);
   if (!Array.isArray(body.items) || body.items.length === 0) errors.items = "Your bag is empty.";
   if (Object.keys(errors).length) throw new HttpError(400, "Validation failed.", errors);
 
-  const products = getProducts();
+  const products = await Product.find({}).lean();
   const lines = body.items.map((item, i) => {
-    const product = products.find((p) => p.id === item.productId);
-    if (!product) throw new HttpError(400, `Item ${i + 1}: unknown productId "${item.productId}".`);
+    const productId = item.productId || item.id;
+    const product = products.find((p) => p.id === productId);
+    if (!product) throw new HttpError(400, `Item ${i + 1}: unknown productId "${productId}".`);
     const size = Number(item.size);
     if (!product.sizes.includes(size)) throw new HttpError(400, `Item ${i + 1}: size ${item.size} is not available.`);
-    const qty = Number(item.qty);
+    const qty = Number(item.qty ?? item.quantity);
     if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
       throw new HttpError(400, `Item ${i + 1}: qty must be a whole number from 1 to ${MAX_QTY}.`);
     }
-    // Price comes from the server, never from the client
-    return { productId: product.id, name: product.name, colorway: product.colorway, size, qty, price: currentPrice(product) };
+    return {
+      productId: product.id,
+      name: product.name,
+      colorway: product.colorway,
+      size,
+      qty,
+      price: currentPrice(product),
+    };
   });
 
-  const order = {
-    id: "KQ-" + crypto.randomInt(10000, 100000),
+  const created = await createUniqueOrder({
     userId: user ? user.id : null,
+    status: "confirmed",
     date: new Date().toISOString(),
     lines,
     total: lines.reduce((sum, l) => sum + l.price * l.qty, 0),
-    // we never store the full card number
-    payment: body.payment === "card" ? "Card ending " + body.cardNumber.replace(/\D/g, "").slice(-4) : "Cash on delivery",
-    shipTo: { name: body.name.trim(), email: body.email.trim(), phone: body.phone.trim(), address: body.address.trim() },
-  };
-  db.orders.unshift(order);
-  return { status: 201, body: order, save: true };
+    payment:
+      body.payment === "card"
+        ? "Card ending " + body.cardNumber.replace(/\D/g, "").slice(-4)
+        : "Cash on delivery",
+    shipTo: {
+      name: body.name.trim(),
+      email: body.email.trim().toLowerCase(),
+      phone: body.phone.trim(),
+      address: body.address.trim(),
+    },
+  });
+
+  // Order placed: empty the saved cart in MongoDB
+  if (user) await Cart.updateOne({ userId: user.id }, { $set: { items: [] } });
+
+  const orderObj = created.toObject();
+  return { status: 201, body: orderObj };
 });
 
-// GET /api/orders   (Bearer token) - your orders
-route("GET", "/api/orders", ({ user, db }) => {
+route("GET", "/api/orders", async ({ user }) => {
   requireUser(user);
-  const orders = db.orders.filter((o) => o.userId === user.id);
+  const orders = await Order.find({ userId: user.id }).sort({ date: -1 }).lean();
   return { status: 200, body: { count: orders.length, orders } };
 });
 
-// GET /api/orders/:id   (Bearer token) - one of your orders
-route("GET", "/api/orders/:id", ({ params, user, db }) => {
-  requireUser(user);
-  const order = db.orders.find((o) => o.id === params.id && o.userId === user.id);
+route("GET", "/api/orders/lookup/:id", async ({ params, query }) => {
+  const email = (query.get("email") || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) {
+    throw new HttpError(400, "Provide a valid email query parameter to look up an order.");
+  }
+  const order = await Order.findOne({ id: params.id, "shipTo.email": email }).lean();
   if (!order) throw new HttpError(404, "Order not found.");
   return { status: 200, body: order };
 });
 
+route("GET", "/api/orders/:id", async ({ params, user }) => {
+  requireUser(user);
+  const order = await Order.findOne({ id: params.id, userId: user.id }).lean();
+  if (!order) throw new HttpError(404, "Order not found.");
+  return { status: 200, body: order };
+});
+
+route("PATCH", "/api/orders/:id", async ({ params, body, user }) => {
+  requireUser(user);
+
+  const updates = {};
+  if (body.shipTo && typeof body.shipTo === "object") {
+    if (typeof body.shipTo.name === "string" && body.shipTo.name.trim()) {
+      updates["shipTo.name"] = body.shipTo.name.trim();
+    }
+    if (typeof body.shipTo.phone === "string" && body.shipTo.phone.trim()) {
+      updates["shipTo.phone"] = body.shipTo.phone.trim();
+    }
+    if (typeof body.shipTo.address === "string" && body.shipTo.address.trim()) {
+      updates["shipTo.address"] = body.shipTo.address.trim();
+    }
+  }
+  if (body.status && ["confirmed", "cancelled"].includes(body.status)) {
+    updates.status = body.status;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new HttpError(400, "No valid order fields provided to update.");
+  }
+
+  const updated = await Order.findOneAndUpdate(
+    { id: params.id, userId: user.id },
+    { $set: updates },
+    { new: true, runValidators: true }
+  ).lean();
+
+  if (!updated) throw new HttpError(404, "Order not found.");
+  return { status: 200, body: updated };
+});
+
+route("DELETE", "/api/orders/:id", async ({ params, user }) => {
+  requireUser(user);
+  const deleted = await Order.findOneAndDelete({ id: params.id, userId: user.id }).lean();
+  if (!deleted) throw new HttpError(404, "Order not found.");
+  return { status: 200, body: { deleted: true, id: params.id } };
+});
+
+route("POST", "/api/orders/:id/cancel", async ({ params, user }) => {
+  requireUser(user);
+  const order = await Order.findOne({ id: params.id, userId: user.id });
+  if (!order) throw new HttpError(404, "Order not found.");
+  if (order.status === "cancelled") {
+    throw new HttpError(400, "Order is already cancelled.");
+  }
+  order.status = "cancelled";
+  await order.save();
+  return { status: 200, body: order.toObject() };
+});
+
 // ---------- Website files ----------
-// Put server.js in a "backend" folder inside your project and the site is served from the folder above it.
 const SITE_DIR = path.resolve(__dirname, "..");
 const MIME = {
-  ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
-  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-  ".svg": "image/svg+xml", ".ico": "image/x-icon", ".gif": "image/gif",
+  ".html": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".gif": "image/gif",
 };
 
 function serveSite(pathname, res) {
@@ -478,24 +867,23 @@ function serveSite(pathname, res) {
 const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") return send(res, 204, {});
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = new URL(req.url, `http://${req.headers.host || `localhost:${PORT}`}`);
   try {
     for (const r of routes) {
       const match = r.regex.exec(url.pathname);
       if (r.method !== req.method || !match) continue;
 
-      const db = loadDb();
       const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : {};
       const result = await r.handler({
-        req, db, body,
+        req,
+        body,
         params: match.groups || {},
         query: url.searchParams,
-        user: getUser(req, db),
+        user: await getUser(req),
       });
-      if (result.save) saveDb(db);
       return send(res, result.status, result.body);
     }
-    // Not an API route: serve the website files (the folder above backend/)
+
     if (req.method === "GET" && !url.pathname.startsWith("/api")) {
       if (serveSite(url.pathname, res)) return;
     }
@@ -507,4 +895,28 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`KQ Store running at http://localhost:${PORT}  (website + API)`));
+async function shutdown(signal) {
+  console.log(`\nReceived ${signal}, shutting down cleanly...`);
+  server.close(async () => {
+    await mongoose.connection.close();
+    process.exit(0);
+  });
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+async function start() {
+  await mongoose.connect(MONGO_URI);
+  console.log(`Connected to MongoDB (${MONGO_URI})`);
+  await seedProductsIfEmpty();
+  await seedAdminIfMissing();
+  server.listen(PORT, () => {
+    console.log(`KQ Store running at http://localhost:${PORT}  (website + API)`);
+  });
+}
+
+start().catch((err) => {
+  console.error("Failed to start server:", err.message);
+  process.exit(1);
+});

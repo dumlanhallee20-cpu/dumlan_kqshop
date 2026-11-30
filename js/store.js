@@ -1,8 +1,8 @@
 /* =====================================================================
    store.js  -  helpers + "services" (products, accounts, bag, orders)
-   Everything is saved in the browser's localStorage. No server needed.
-
-   Want a real backend later? Only the functions in this file need to change.
+   Products, accounts, orders and the shopping bag are saved on the server
+   (MongoDB). The bag is also kept in localStorage so it feels instant and
+   works for guests before they sign in.
    ===================================================================== */
 
 // ---------- Small helpers ----------
@@ -54,6 +54,15 @@ function remove(key) {
 const API_URL = "http://localhost:3000/api";
 const TOKEN_KEY = "kq_token";
 
+// An error that can point at one form field (for example "email")
+class AuthError extends Error {
+  constructor(message, field, errors) {
+    super(message);
+    this.field = field;
+    this.errors = errors;
+  }
+}
+
 // Talks to the server. Sends the login token automatically.
 async function api(path, options = {}) {
   const token = load(TOKEN_KEY, null);
@@ -65,7 +74,7 @@ async function api(path, options = {}) {
       body: options.body ? JSON.stringify(options.body) : undefined,
     });
   } catch (error) {
-    throw new AuthError("Cannot reach the server. Is `node server.js` running?");
+    throw new AuthError("Cannot reach the server. Is `node backend/server.js` running?");
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -137,21 +146,14 @@ function getProduct(id) {
 const USERS_KEY = "kq_users";
 const SESSION_KEY = "kq_session";
 
-// An error that can point at one form field (for example "email")
-class AuthError extends Error {
-  constructor(message, field) {
-    super(message);
-    this.field = field;
-  }
-}
-
 const wait = (ms = 500) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function startSession(user, token) {
-  const session = { id: user.id, name: user.name, email: user.email, createdAt: user.createdAt };
+async function startSession(user, token) {
+  const session = { id: user.id, name: user.name, email: user.email, role: user.role || "user", createdAt: user.createdAt };
   save(TOKEN_KEY, token);
   save(SESSION_KEY, session);
   emit("auth:changed");
+  await cart.mergeAndLoad(); // send the guest bag to MongoDB and load the saved bag
   return session;
 }
 
@@ -178,6 +180,8 @@ const authService = {
     }
     remove(TOKEN_KEY);
     remove(SESSION_KEY);
+    remove(CART_KEY); // so the next person on this browser does not see this bag
+    emit("cart:changed");
     emit("auth:changed");
   },
 };
@@ -187,6 +191,7 @@ const CART_KEY = "kq_cart";
 const MAX_QTY = 10;
 
 // The bag only saves { productId, size, qty }. Names and prices come from the product list.
+// Every change is saved in localStorage (instant) and, if signed in, in MongoDB too.
 const cart = {
   lines() {
     return load(CART_KEY, []);
@@ -207,24 +212,81 @@ const cart = {
     save(CART_KEY, lines);
     emit("cart:changed");
   },
+
+  // true when someone is signed in (so we also save to MongoDB)
+  _online() {
+    return Boolean(load(TOKEN_KEY, null));
+  },
+
   add(productId, size, qty = 1) {
     const lines = this.lines();
     const found = lines.find((l) => l.productId === productId && l.size === size);
     if (found) found.qty = Math.min(found.qty + qty, MAX_QTY);
     else lines.push({ productId, size, qty });
     this._save(lines);
+
+    if (!this._online()) {
+      alert("You are not signed in, so this cart is NOT saved to MongoDB.");
+      return;
+    }
+    api("/cart", { method: "POST", body: { productId, size, qty } })
+      .then(() => alert("Saved to MongoDB!"))
+      .catch((e) => alert("NOT saved to MongoDB: " + e.message));
   },
   setQty(productId, size, qty) {
-    const lines = this.lines()
-      .map((l) => (l.productId === productId && l.size === size ? { ...l, qty: Math.min(qty, MAX_QTY) } : l))
-      .filter((l) => l.qty > 0);
+    if (qty <= 0) return this.remove(productId, size);
+    const newQty = Math.min(qty, MAX_QTY);
+    const lines = this.lines().map((l) =>
+      l.productId === productId && l.size === size ? { ...l, qty: newQty } : l
+    );
     this._save(lines);
+
+    if (this._online()) {
+      api(`/cart/${productId}/${size}`, { method: "PATCH", body: { qty: newQty } }).catch(() => {});
+    }
   },
   remove(productId, size) {
     this._save(this.lines().filter((l) => !(l.productId === productId && l.size === size)));
+
+    if (this._online()) {
+      api(`/cart/${productId}/${size}`, { method: "DELETE" }).catch(() => {});
+    }
   },
   clear() {
     this._save([]);
+    if (this._online()) api("/cart", { method: "DELETE" }).catch(() => {});
+  },
+
+  // Load the saved bag from MongoDB into this browser
+  async pull() {
+    if (!this._online()) return;
+    try {
+      const data = await api("/cart");
+      const local = this.lines();
+      if (data.items.length === 0 && local.length > 0) {
+        // MongoDB has nothing yet but this browser has a bag: upload it
+        for (const l of local) {
+          await api("/cart", { method: "POST", body: { productId: l.productId, size: l.size, qty: l.qty } });
+        }
+        return;
+      }
+      this._save(data.items.map((i) => ({ productId: i.productId, size: i.size, qty: i.qty })));
+    } catch (error) {
+      /* server off: keep the local bag */
+    }
+  },
+
+  // Right after login: send the guest bag to MongoDB, then load the combined bag
+  async mergeAndLoad() {
+    if (!this._online()) return;
+    for (const l of this.lines()) {
+      try {
+        await api("/cart", { method: "POST", body: { productId: l.productId, size: l.size, qty: l.qty } });
+      } catch (error) {
+        /* skip items the server rejects */
+      }
+    }
+    await this.pull();
   },
 };
 
@@ -237,3 +299,50 @@ async function fetchMyOrders() {
   const data = await api("/orders");
   return data.orders;
 }
+
+// ---------- Start ----------
+cart.pull(); // if signed in, load the saved bag from MongoDB when the page opens
+
+// ---------- Admin link in the header ----------
+// Shows an "Admin" link next to Logout, only when the signed-in account is an admin.
+let askedRole = false;
+function addAdminLink() {
+  const session = authService.getSession();
+  const existing = document.getElementById("admin-link");
+  if (!session) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  // Old sessions saved before roles existed: ask the server once
+  if (session.role === undefined && !askedRole) {
+    askedRole = true;
+    api("/auth/me")
+      .then((d) => {
+        save(SESSION_KEY, { ...session, role: d.user.role || "user" });
+        addAdminLink();
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (session.role !== "admin") {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+
+  const logout = $$("header a, header button").find((el) => /^\s*logout\s*$/i.test(el.textContent));
+  if (!logout) return;
+  const link = document.createElement("a");
+  link.id = "admin-link";
+  link.href = "admin.html";
+  link.textContent = "Admin";
+  link.className = logout.className;
+  link.style.marginRight = "12px";
+  logout.parentNode.insertBefore(link, logout);
+}
+
+document.addEventListener("auth:changed", addAdminLink);
+new MutationObserver(addAdminLink).observe(document.documentElement, { childList: true, subtree: true });
+addAdminLink();

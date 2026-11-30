@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin | KQ Store</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, Helvetica, sans-serif; margin: 0; background: #f5f5f5; color: #111; }
+    header { background: #111; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header a { color: #fff; margin-left: 16px; }
+    main { max-width: 1000px; margin: 24px auto; padding: 0 16px; }
+    section { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 24px; }
+    h2 { margin-top: 0; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    label { display: block; font-size: 13px; font-weight: bold; }
+    input, select, textarea { width: 100%; padding: 9px; margin-top: 4px; border: 1px solid #ccc; border-radius: 8px; font: inherit; }
+    .full { grid-column: 1 / -1; }
+    .err { color: #c00; font-size: 12px; min-height: 14px; }
+    button { background: #111; color: #fff; border: 0; border-radius: 999px; padding: 10px 20px; cursor: pointer; font: inherit; }
+    button.edit { background: #0a58ca; padding: 6px 14px; font-size: 13px; margin-right: 6px; }
+    button.danger { background: #c00; padding: 6px 14px; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee; vertical-align: middle; }
+    #message { padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; display: none; }
+    #message.ok { background: #e6f7e6; display: block; }
+    #message.bad { background: #fde8e8; display: block; }
+    #denied { text-align: center; padding: 60px 16px; }
+    @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>KQ STORE · ADMIN</strong>
+    <nav>
+      <a href="index.html">View site</a>
+      <a href="#" id="logout">Sign out</a>
+    </nav>
+  </header>
+
+  <main>
+    <div id="denied" hidden>
+      <h2>Admin access only</h2>
+      <p>Please sign in with an admin account on the <a href="index.html">main site</a>, then come back to this page.</p>
+    </div>
+
+    <div id="panel" hidden>
+      <div id="message"></div>
+
+      <section>
+        <h2 id="form-title">Add a product</h2>
+        <form id="product-form" novalidate>
+          <div class="grid">
+            <div>
+              <label>Name <input name="name" placeholder="Padidas Adizero Select 3.0 KQ63" /></label>
+              <div class="err" data-err="name"></div>
+            </div>
+            <div>
+              <label>Category
+                <select name="category">
+                  <option value="men">Men</option>
+                  <option value="women">Women</option>
+                  <option value="kids">Kids</option>
+                </select>
+              </label>
+              <div class="err" data-err="category"></div>
+            </div>
+            <div>
+              <label>Colorway <input name="colorway" placeholder="Neon Pink / White" /></label>
+              <div class="err" data-err="colorway"></div>
+            </div>
+            <div>
+              <label>Sizes (separate with commas) <input name="sizes" placeholder="7, 7.5, 8, 8.5, 9" /></label>
+              <div class="err" data-err="sizes"></div>
+            </div>
+            <div>
+              <label>Price (₱) <input name="price" type="number" min="1" /></label>
+              <div class="err" data-err="price"></div>
+            </div>
+            <div>
+              <label>Sale price (₱, optional) <input name="salePrice" type="number" min="1" /></label>
+              <div class="err" data-err="salePrice"></div>
+            </div>
+            <div>
+              <label>Image
+                <select name="image">
+                  <option value="images/shoe-pink.png">shoe-pink.png</option>
+                  <option value="images/shoe-laces.png">shoe-laces.png</option>
+                  <option value="images/shoes-pair.png">shoes-pair.png</option>
+                </select>
+              </label>
+            </div>
+            <div>
+              <label>Color tint (optional)
+                <select name="tint">
+                  <option value="none">None (original pink)</option>
+                  <option value="hue-rotate(250deg)">Blue</option>
+                  <option value="hue-rotate(50deg)">Orange</option>
+                  <option value="hue-rotate(130deg)">Green</option>
+                  <option value="hue-rotate(290deg)">Violet</option>
+                </select>
+              </label>
+            </div>
+            <div class="full">
+              <label>Description <textarea name="description" rows="3"></textarea></label>
+            </div>
+            <div class="full">
+              <label><input name="featured" type="checkbox" style="width:auto" /> Show on the home page (featured)</label>
+            </div>
+          </div>
+          <p><button type="submit" id="save-btn">Add product</button> <button type="button" id="cancel-edit" hidden style="background:#777">Cancel edit</button></p>
+        </form>
+      </section>
+
+      <section>
+        <h2>Products</h2>
+        <table>
+          <thead><tr><th>Name</th><th>Category</th><th>Colorway</th><th>Price</th><th></th></tr></thead>
+          <tbody id="product-rows"></tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Orders (checkout)</h2>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Payment</th><th>Status</th><th></th></tr></thead>
+            <tbody id="order-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Accounts</h2>
+        <table>
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Joined</th><th></th></tr></thead>
+          <tbody id="user-rows"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+
+  <script src="js/data.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>
