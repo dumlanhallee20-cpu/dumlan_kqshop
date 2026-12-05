@@ -28,6 +28,7 @@ const UPDATABLE_PRODUCT_FIELDS = [
   "tint",
   "sizes",
   "description",
+  "stock",
 ];
 
 // ---------- Mongoose Schemas & Models ----------
@@ -40,6 +41,7 @@ const productSchema = new mongoose.Schema(
     price: { type: Number, required: true },
     salePrice: { type: Number },
     featured: { type: Boolean, default: false },
+    stock: { type: Number, default: 0, min: 0 },
     images: { type: [String], default: [] },
     tint: { type: String, default: "none" },
     sizes: { type: [Number], default: [] },
@@ -228,8 +230,13 @@ const SEED_PRODUCTS = [
 async function seedProductsIfEmpty() {
   const count = await Product.countDocuments();
   if (count === 0) {
-    await Product.insertMany(SEED_PRODUCTS);
+    await Product.insertMany(SEED_PRODUCTS.map((p) => ({ stock: 20, ...p })));
   }
+}
+
+// Products saved before stock existed get 20 pieces so they can still be bought.
+async function ensureStockField() {
+  await Product.updateMany({ stock: { $exists: false } }, { $set: { stock: 20 } });
 }
 
 // Creates the first admin account if it does not exist yet.
@@ -285,7 +292,7 @@ function pickAllowed(body, allowedKeys) {
   return updates;
 }
 
-function readBody(req) {
+function readBody(req, limit = 1e6) {
   return new Promise((resolve, reject) => {
     let raw = "";
     let settled = false;
@@ -299,7 +306,7 @@ function readBody(req) {
     req.on("error", (err) => done(reject, new HttpError(400, err.message || "Invalid request stream.")));
     req.on("data", (chunk) => {
       raw += chunk;
-      if (raw.length > 1e6) done(reject, new HttpError(413, "Body too large."));
+      if (raw.length > limit) done(reject, new HttpError(413, "Body too large."));
     });
     req.on("end", () => {
       if (!raw) return done(resolve, {});
@@ -387,6 +394,32 @@ async function createUniqueOrder(baseDoc, maxAttempts = 5) {
   }
 }
 
+// Take stock away (direction -1) or put it back (direction +1) for a list of order lines.
+// When taking away, it fails with a clear message if there is not enough stock.
+async function adjustStock(lines, direction) {
+  const totals = new Map();
+  for (const l of lines) totals.set(l.productId, (totals.get(l.productId) || 0) + Number(l.qty));
+
+  const done = [];
+  for (const [productId, qty] of totals) {
+    if (direction > 0) {
+      await Product.updateOne({ id: productId }, { $inc: { stock: qty } });
+      continue;
+    }
+    const res = await Product.updateOne({ id: productId, stock: { $gte: qty } }, { $inc: { stock: -qty } });
+    if (res.modifiedCount === 0) {
+      for (const [id, q] of done) await Product.updateOne({ id }, { $inc: { stock: q } }); // undo
+      const p = await Product.findOne({ id: productId }).lean();
+      const left = p && p.stock > 0 ? p.stock : 0;
+      throw new HttpError(
+        400,
+        !p ? "Unknown product." : left === 0 ? `${p.name} (${p.colorway}) is out of stock.` : `Only ${left} left of ${p.name} (${p.colorway}).`
+      );
+    }
+    done.push([productId, qty]);
+  }
+}
+
 // ---------- Route handlers ----------
 const routes = [];
 const route = (method, pattern, handler) => {
@@ -437,6 +470,8 @@ route("POST", "/api/products", async ({ body, user }) => {
   if (colorway.length < 2) e.colorway = "Enter the colorway.";
   if (!(price > 0)) e.price = "Enter a price above 0.";
   if (salePrice !== undefined && !(salePrice > 0 && salePrice < price)) e.salePrice = "Sale price must be lower than the price.";
+  const stock = body.stock === undefined || body.stock === "" ? 0 : Number(body.stock);
+  if (!Number.isInteger(stock) || stock < 0) e.stock = "Stock must be a whole number, 0 or more.";
   if (sizes.length === 0) e.sizes = "Enter at least one size.";
   if (Object.keys(e).length) throw new HttpError(400, "Validation failed.", e);
 
@@ -456,6 +491,7 @@ route("POST", "/api/products", async ({ body, user }) => {
     featured: Boolean(body.featured),
     images: Array.isArray(body.images) && body.images.length ? body.images : ["images/shoe-pink.png"],
     tint: body.tint || "none",
+    stock,
     sizes,
     description: String(body.description || "").trim(),
   });
@@ -467,6 +503,12 @@ route("PATCH", "/api/products/:id", async ({ params, body, user }) => {
   const updates = pickAllowed(body, UPDATABLE_PRODUCT_FIELDS);
   if (Object.keys(updates).length === 0) {
     throw new HttpError(400, "No valid product fields provided to update.");
+  }
+  if (updates.stock !== undefined) {
+    updates.stock = Number(updates.stock);
+    if (!Number.isInteger(updates.stock) || updates.stock < 0) {
+      throw new HttpError(400, "Validation failed.", { stock: "Stock must be a whole number, 0 or more." });
+    }
   }
 
   const updated = await Product.findOneAndUpdate(
@@ -586,6 +628,25 @@ route("PATCH", "/api/users/:id", async ({ params, body, user }) => {
   return { status: 200, body: { user: publicUser(updated) } };
 });
 
+// ----- Admin: upload a product picture -----
+route("POST", "/api/admin/upload", async ({ body, user }) => {
+  requireAdmin(user);
+
+  const m = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.data || ""));
+  if (!m) throw new HttpError(400, "Upload a PNG, JPG, WEBP or GIF picture.");
+
+  const buffer = Buffer.from(m[2], "base64");
+  if (buffer.length > 5 * 1024 * 1024) throw new HttpError(413, "Picture is larger than 5 MB.");
+
+  const ext = m[1] === "jpeg" ? "jpg" : m[1];
+  const dir = path.join(SITE_DIR, "images");
+  await fs.promises.mkdir(dir, { recursive: true });
+  const name = "product-" + crypto.randomBytes(6).toString("hex") + "." + ext;
+  await fs.promises.writeFile(path.join(dir, name), buffer);
+
+  return { status: 201, body: { path: "images/" + name } };
+});
+
 // ----- Admin: manage all orders (checkout) -----
 route("GET", "/api/admin/orders", async ({ user }) => {
   requireAdmin(user);
@@ -597,6 +658,11 @@ route("PATCH", "/api/admin/orders/:id", async ({ params, body, user }) => {
   requireAdmin(user);
   if (!["confirmed", "cancelled"].includes(body.status)) {
     throw new HttpError(400, 'Status must be "confirmed" or "cancelled".');
+  }
+  const before = await Order.findOne({ id: params.id }).lean();
+  if (!before) throw new HttpError(404, "Order not found.");
+  if (before.status !== body.status) {
+    await adjustStock(before.lines, body.status === "cancelled" ? 1 : -1);
   }
   const updated = await Order.findOneAndUpdate({ id: params.id }, { $set: { status: body.status } }, { new: true }).lean();
   if (!updated) throw new HttpError(404, "Order not found.");
@@ -659,13 +725,15 @@ route("POST", "/api/cart", async ({ body, user }) => {
   if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) {
     throw new HttpError(400, `qty must be a whole number from 1 to ${MAX_QTY}.`);
   }
+  const available = product.stock ?? 0;
+  if (available < 1) throw new HttpError(400, "This product is out of stock.");
 
   let cart = await Cart.findOne({ userId: user.id });
   if (!cart) cart = new Cart({ userId: user.id, items: [] });
 
   const existing = cart.items.find((i) => i.productId === productId && i.size === size);
-  if (existing) existing.qty = Math.min(existing.qty + qty, MAX_QTY);
-  else cart.items.push({ productId, size, qty });
+  if (existing) existing.qty = Math.min(existing.qty + qty, MAX_QTY, available);
+  else cart.items.push({ productId, size, qty: Math.min(qty, available) });
 
   cart.updatedAt = new Date().toISOString();
   await cart.save();
@@ -735,7 +803,10 @@ route("POST", "/api/orders", async ({ body, user }) => {
     };
   });
 
-  const created = await createUniqueOrder({
+  await adjustStock(lines, -1); // fails here if there is not enough stock
+  let created;
+  try {
+  created = await createUniqueOrder({
     userId: user ? user.id : null,
     status: "confirmed",
     date: new Date().toISOString(),
@@ -752,6 +823,10 @@ route("POST", "/api/orders", async ({ body, user }) => {
       address: body.address.trim(),
     },
   });
+  } catch (err) {
+    await adjustStock(lines, 1); // order failed: put the stock back
+    throw err;
+  }
 
   // Order placed: empty the saved cart in MongoDB
   if (user) await Cart.updateOne({ userId: user.id }, { $set: { items: [] } });
@@ -806,6 +881,12 @@ route("PATCH", "/api/orders/:id", async ({ params, body, user }) => {
     throw new HttpError(400, "No valid order fields provided to update.");
   }
 
+  const before = await Order.findOne({ id: params.id, userId: user.id }).lean();
+  if (!before) throw new HttpError(404, "Order not found.");
+  if (updates.status && updates.status !== before.status) {
+    await adjustStock(before.lines, updates.status === "cancelled" ? 1 : -1);
+  }
+
   const updated = await Order.findOneAndUpdate(
     { id: params.id, userId: user.id },
     { $set: updates },
@@ -831,6 +912,7 @@ route("POST", "/api/orders/:id/cancel", async ({ params, user }) => {
     throw new HttpError(400, "Order is already cancelled.");
   }
   order.status = "cancelled";
+  await adjustStock(order.lines, 1); // put the pairs back in stock
   await order.save();
   return { status: 200, body: order.toObject() };
 });
@@ -873,7 +955,7 @@ const server = http.createServer(async (req, res) => {
       const match = r.regex.exec(url.pathname);
       if (r.method !== req.method || !match) continue;
 
-      const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req) : {};
+      const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readBody(req, url.pathname === "/api/admin/upload" ? 8e6 : 1e6) : {};
       const result = await r.handler({
         req,
         body,
@@ -910,6 +992,7 @@ async function start() {
   await mongoose.connect(MONGO_URI);
   console.log(`Connected to MongoDB (${MONGO_URI})`);
   await seedProductsIfEmpty();
+  await ensureStockField();
   await seedAdminIfMissing();
   server.listen(PORT, () => {
     console.log(`KQ Store running at http://localhost:${PORT}  (website + API)`);

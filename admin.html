@@ -82,7 +82,17 @@
               <div class="err" data-err="salePrice"></div>
             </div>
             <div>
-              <label>Image
+              <label>Stock (pairs available) <input name="stock" type="number" min="0" step="1" value="10" /></label>
+              <div class="err" data-err="stock"></div>
+            </div>
+            <div>
+              <label>Upload pictures (PNG, JPG, WEBP, max 5 MB each)
+                <input name="photos" id="photos" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple />
+              </label>
+              <div id="photo-preview" style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"></div>
+            </div>
+            <div>
+              <label>Or use an existing picture
                 <select name="image">
                   <option value="images/shoe-pink.png">shoe-pink.png</option>
                   <option value="images/shoe-laces.png">shoe-laces.png</option>
@@ -115,7 +125,7 @@
       <section>
         <h2>Products</h2>
         <table>
-          <thead><tr><th>Name</th><th>Category</th><th>Colorway</th><th>Price</th><th></th></tr></thead>
+          <thead><tr><th>Picture</th><th>Name</th><th>Category</th><th>Colorway</th><th>Price</th><th>Stock</th><th></th></tr></thead>
           <tbody id="product-rows"></tbody>
         </table>
       </section>
